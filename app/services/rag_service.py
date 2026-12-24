@@ -120,7 +120,7 @@ class RAGService:
                 content = msg.content
                 if "Źródła:" in content:
                     content = content.split("Źródła:")[0].strip()
-                lc_history.append(AIMessage(content=msg.content))
+                lc_history.append(AIMessage(content=content))
         return lc_history
 
     def add_document(self, file_path: str, file_name: str):
@@ -137,17 +137,19 @@ class RAGService:
         
         self.semantic_cache.clear_cache() # wywoływane po dodaniu dokumentu
 
-    def delete_document(self, file_name: str):
-        self.vector_store.delete_document(file_name)
-        
-        self.semantic_cache.clear_cache()
+    def delete_document(self, file_name: str) -> int:
+        deleted_count = self.vector_store.delete_document(file_name)
+        if deleted_count > 0:
+            self.semantic_cache.clear_cache()
+        return deleted_count
 
     def generate_streaming_response(self, message: str, history: List[ChatMessage]) -> Generator[str, None, None]:
         """Główna logika RAG zwracająca strumień tokenów na żywo."""
-        
-        is_error = False 
+        is_error = False
+        use_cache = True
+
         # --- 0. EARLY EXIT (Obsługa small talku) ---
-        msg_clean = message.strip().lower().rstrip('.!')
+        msg_clean = message.strip().lower().rstrip('.!?')
 
         # Przechwytywanie powitań
         greetings = {"cześć", "czesc", "hej", "witaj", "witam", "dzień dobry", "siema", "dobry wieczór", "hejka", "siemanko"}
@@ -160,90 +162,98 @@ class RAGService:
         if msg_clean in thanks:
             yield "Cieszę się, że mogłem pomóc! Jakbyś miał jeszcze jakieś pytania, chętnie pomogę!"
             return
-        
-        cached_answer = self.semantic_cache.search(msg_clean)
-        if cached_answer:
-            print("Zwracam odpowiedź z cache'a", flush=True)
-            words = cached_answer.split(" ")
-            for word in words:
-                yield word + " "
-                time.sleep(0.02)
-            return 
-        
-        lc_history = self._convert_history(history)
 
-        # 1. Query Rewriting
+        has_user_history = any(msg.role == "user" for msg in history)
+        lc_history = self._convert_history(history) if has_user_history else []
+
+        # --- 0.5. CACHE DLA PIERWSZEGO PYTANIA (brak pytań użytkownika w historii) ---
+        if not lc_history:
+            cached_answer = self.semantic_cache.search(msg_clean)
+            if cached_answer:
+                print("Zwracam odpowiedź z cache'a", flush=True)
+                for word in cached_answer.split(" "):
+                    yield word + " "
+                    time.sleep(0.02)
+                return
+
+        # --- 1. QUERY REWRITING ---
         if lc_history:
             try:
                 prompt = self.contextualize_q_prompt.format_messages(
                     chat_history=lc_history, question=message
                 )
-                
                 try:
                     requests.get(self.ollama_url, timeout=1.5)
-                    
                     response_content = self.ollama_llm.invoke(prompt).content
                 except Exception as ex:
-                    print(f"Ollama padła podczas modyfikacji pytanie {ex}. Uruchamian Gemini")
+                    print(f"Ollama padła podczas modyfikacji pytania {ex}. Uruchamiam Gemini")
                     if self.gemini_llm:
                         response_content = self.gemini_llm.invoke(prompt).content
                     else:
                         raise Exception("Brak zapasowego modelu chmurowego")
-                
-                # Normalizacja: Gemini (lista) vs Ollama (string)
+
                 if isinstance(response_content, list):
                     standalone_question = "".join(
-                        item.get("text", "") if isinstance(item, dict) else str(item) 
+                        item.get("text", "") if isinstance(item, dict) else str(item)
                         for item in response_content
                     ).strip()
                 else:
                     standalone_question = str(response_content).strip()
-                    
+
+                if not standalone_question:
+                    standalone_question = message
+                    use_cache = False
             except Exception as ex:
                 print(f"[Query Rewrite Error]: {ex}")
                 standalone_question = message
+                use_cache = False
         else:
             standalone_question = message
-            
-        # 2. Retrieval & Re-ranking
+
+        cache_key = standalone_question.strip().lower().rstrip('.!?')
+
+        # --- 1.5. CACHE DLA KOLEJNYCH PYTAŃ (dopiero po query rewriting) ---
+        if lc_history and use_cache:
+            cached_answer = self.semantic_cache.search(cache_key)
+            if cached_answer:
+                print("Zwracam odpowiedź z cache'a (po rewrite)", flush=True)
+                for word in cached_answer.split(" "):
+                    yield word + " "
+                    time.sleep(0.02)
+                return
+
+        # --- 2. RETRIEVAL & RE-RANKING ---
         context_text = ""
         reranked_docs = []
 
         try:
-            
             initial_docs = self.vector_store.search(standalone_question, k=15)
-            
             found_pages = [doc.metadata.get("page", 0) + 1 for doc in initial_docs]
             print(f"\n[DEBUG] ChromaDB znalazła strony: {found_pages}\n")
-            
             reranked_docs = self.reranker.rerank(standalone_question, initial_docs, top_n=4)
-            
             formatted_chunks = []
             for i, doc in enumerate(reranked_docs):
-               formatted_chunks.append(f"[Fragment wiedzy nr {i+1}]\n{doc.page_content}")
-            
+                formatted_chunks.append(f"[Fragment wiedzy nr {i+1}]\n{doc.page_content}")
             context_text = "\n\n---\n\n".join(formatted_chunks)
-                
         except Exception as ex:
             print(f"[Retrieval Error]: {ex}")
             context_text = ""
-        
+
         if not context_text:
             yield "Nie jestem w stanie udzielić odpowiedzi na zadane pytanie."
             return
 
-        # 3. Generation (Strumieniowanie)
+        # --- 3. GENERATION (Strumieniowanie) ---
         formatted_prompt = self.qa_prompt.format_messages(
             context=context_text,
             chat_history=lc_history,
             question=message
         )
 
-        full_response = "" 
-        
+        full_response = ""
+
         def stream_with_model(model):
-            nonlocal full_response           
-        
+            nonlocal full_response
             for chunk in model.stream(formatted_prompt):
                 chunk_data = chunk.content
 
@@ -251,7 +261,7 @@ class RAGService:
                 if isinstance(chunk_data, list):
                     # wyciąganie tekstu ze słowników
                     text_chunk = "".join(
-                        item.get("text", "") if isinstance(item, dict) else str(item) 
+                        item.get("text", "") if isinstance(item, dict) else str(item)
                         for item in chunk_data
                     )
                 else:
@@ -261,13 +271,11 @@ class RAGService:
                 if text_chunk:
                     full_response += text_chunk
                     yield text_chunk
-        
-        
+
         try:
             requests.get(self.ollama_url, timeout=1.5)
             print("\n[INFO] Start strumieniowania z lokalnego Qwena...", flush=True)
             yield from stream_with_model(self.ollama_llm)
-            
         except Exception as ex:
             print(f"\n[WARNING] Padła Ollama. Fallback do Gemini...", flush=True)
             try:
@@ -278,11 +286,12 @@ class RAGService:
             except Exception as ex2:
                 yield "\nSystemy AI są obecnie niedostępne. Spróbuj ponownie później."
                 is_error = True
-                
+
+        # --- 4. ŹRÓDŁA I ZAPIS DO CACHE ---
         is_refusal = (
-            "Nie jestem w stanie" in full_response or "Dostarczone dokumenty nie zawierają informacji na zadane pytanie." in full_response
+            "Nie jestem w stanie" in full_response
+            or "Dostarczone dokumenty nie zawierają informacji na zadane pytanie." in full_response
         )
-                
         if not is_refusal and reranked_docs and not is_error:
             sources_dict = {}
             for doc in reranked_docs:
@@ -295,7 +304,7 @@ class RAGService:
                     sources_dict[source_name] = set()
                 if page is not None:
                     sources_dict[source_name].add(page + 1)
-            
+
             formatted_sources = []
             for name, pages in sources_dict.items():
                 if pages:
@@ -303,19 +312,20 @@ class RAGService:
                     formatted_sources.append(f"{name} (strona {pages_str})")
                 else:
                     formatted_sources.append(name)
+
             print(f"Strona: {formatted_sources}")
 
             if formatted_sources:
                 sources_output = "\n\nŹródła: " + "; ".join(formatted_sources)
                 full_response += sources_output
-                if not is_error and not is_refusal:
-                    self.semantic_cache.save(msg_clean, full_response)
-                    print(f"Zapisano do cache {msg_clean}", flush=True)
+                if use_cache:
+                    self.semantic_cache.save(cache_key, full_response)
+                    print(f"Zapisano do cache: {cache_key}", flush=True)
                 yield sources_output
             else:
                 # gdyby nie było źródeł z jakiejś przyczyny
-                if not is_error and not is_refusal:
-                    self.semantic_cache.save(msg_clean, full_response)
+                if use_cache:
+                    self.semantic_cache.save(cache_key, full_response)
                     print("Zapisano do cache bez źródeł", flush=True)
 
     def generate_response(self, message: str, history: List[ChatMessage]) -> str:
