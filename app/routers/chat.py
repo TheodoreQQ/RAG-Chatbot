@@ -14,5 +14,9 @@ async def chat_stream(
 ):
     return StreamingResponse(
         rag_service.generate_streaming_response(payload.message, payload.history),
-        media_type="text/event-stream"
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
