@@ -10,6 +10,7 @@ env/
 # baza wektorowa ChromaDB 
 chroma_db/
 documents/*.pdf
+chroma_cache/
 
 # pliki podręczne Pythona (bytecode)
 __pycache__/
