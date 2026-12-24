@@ -6,7 +6,7 @@ class Reranker:
     def __init__(self, model_name: str = "BAAI/bge-reranker-v2-m3"):
         self.model = CrossEncoder(model_name)
 
-    def rerank(self, query: str, docs: List[Document], top_n: int = 3) -> List[Document]:
+    def rerank(self, query: str, docs: List[Document], top_n: int = 4) -> List[Document]:
         valid_docs = [doc for doc in docs if doc and doc.page_content.strip()]
         if not valid_docs:
             return []
