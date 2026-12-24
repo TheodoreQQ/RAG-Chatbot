@@ -1,3 +1,4 @@
+import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -5,8 +6,13 @@ from slowapi.errors import RateLimitExceeded
 
 
 from app.routers import chat, documents
-from app.config import ALLOWED_ORIGINS
+from app.config import ALLOWED_ORIGINS, HOST, PORT
 from app.core.limiter import limiter
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 
 # główna instancję aplikacji FastAPI
 app = FastAPI(
@@ -22,7 +28,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,  
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "Accept"],
 )
@@ -42,4 +48,4 @@ def read_root():
  
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000)
+    uvicorn.run("app.main:app", host=HOST, port=PORT)
