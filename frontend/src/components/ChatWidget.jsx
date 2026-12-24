@@ -1,13 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MessageSquare, X, Send, Bot, User, Loader2 } from 'lucide-react';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+
 export default function ChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([
     { role: 'assistant', content: 'Witaj! W czym mogę Ci dzisiaj pomóc?' }
   ]);
   const [input, setInput] = useState('');
-  
   // Dwa osobne stany do kontroli UI:
   const [isThinking, setIsThinking] = useState(false); // Pokazuje skaczące kropki
   const [isGenerating, setIsGenerating] = useState(false); // Blokuje input na czas całej odpowiedzi
@@ -34,30 +35,29 @@ export default function ChatWidget() {
 
     const userMessageText = input.trim();
     setInput('');
-    
     // Włączamy blokady
-    setIsGenerating(true); 
+    setIsGenerating(true);
     setIsThinking(true);
 
     const updatedHistory = [...messages, { role: 'user', content: userMessageText }];
     setMessages(updatedHistory);
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/chat', {
+      const response = await fetch(`${API_URL}/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           message: userMessageText,
-          history: messages,
+          history: messages.slice(1), // pomijamy początkowe powitanie asystenta
         }),
       });
 
-      if (response.status == 429){
+      if (response.status === 429) {
         setMessages((prev) => [
           ...prev,
-          {role: 'assistant', content: 'Wysyłasz pytania zbyt szybko! Odczekaj minutę przed kolejnym zapytaniem.'}
+          { role: 'assistant', content: 'Wysyłasz pytania zbyt szybko! Odczekaj minutę przed kolejnym zapytaniem.' }
         ]);
         return;
       }
@@ -82,7 +82,6 @@ export default function ChatWidget() {
           if (isFirstChunk) {
             isFirstChunk = false;
             setIsThinking(false); // Wyłączamy TYLKO skaczące kropki, ale input jest nadal zablokowany!
-            
             setMessages((prev) => [
               ...prev,
               { role: 'assistant', content: chunk }
@@ -114,7 +113,11 @@ export default function ChatWidget() {
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50">
+    <div className={`fixed z-50 text-left ${
+      isOpen
+      ? 'inset-0 sm:top-auto sm:left-auto sm:bottom-6 sm:right-6'
+      : 'bottom-6 right-4 sm:right-6'
+      }`}>
       {/* PRZYCISK OTWIERAJĄCY CZAT */}
       {!isOpen && (
         <button
@@ -127,14 +130,14 @@ export default function ChatWidget() {
 
       {/* OKNO CZATU */}
       {isOpen && (
-        <div className="w-[330px] h-[460px] bg-white rounded-3xl shadow-2xl flex flex-col border border-slate-300 overflow-hidden">
+        <div className="w-full h-full sm:w-[330px] sm:h-[460px] bg-white rounded-none sm:rounded-3xl shadow-none sm:shadow-2xl flex flex-col border-0 sm:border sm:border-slate-300 overflow-hidden">
           {/* NAGŁÓWEK */}
           <div className="bg-indigo-500 p-4 text-white flex justify-between items-center">
             <div className="flex items-center gap-3">
               <Bot className="w-5 h-5" />
               <span className="font-semibold text-sm">Asystent AI</span>
             </div>
-            <button 
+            <button
               onClick={() => setIsOpen(false)}
               className="text-white/80 hover:text-white transition-colors"
             >
@@ -157,8 +160,8 @@ export default function ChatWidget() {
                   {msg.role === 'user' ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
                 </div>
                 <div className={`p-3 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
-                  msg.role === 'user' 
-                    ? 'bg-indigo-500 text-white rounded-tr-none' 
+                  msg.role === 'user'
+                    ? 'bg-indigo-500 text-white rounded-tr-none'
                     : 'bg-white text-slate-800 border border-slate-300 shadow-sm rounded-tl-none'
                 }`}>
                   {msg.content}
@@ -179,7 +182,6 @@ export default function ChatWidget() {
                 </div>
               </div>
             )}
-            
             <div ref={messagesEndRef} />
           </div>
 
