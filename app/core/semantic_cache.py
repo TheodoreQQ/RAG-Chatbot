@@ -5,7 +5,7 @@ import hashlib
 class SemanticCache:
     """Lokalna, semantyczna pamięć podręczna (Cache) oparta na wektorach."""
     
-    def __init__(self, threshold=0.35, cache_dir="./chroma_cache"):
+    def __init__(self, threshold=0.2, cache_dir="./chroma_cache"):
         self.client = chromadb.PersistentClient(path=cache_dir)
         self.emb_fn = embedding_functions.DefaultEmbeddingFunction()
         
